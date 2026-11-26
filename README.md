@@ -129,7 +129,7 @@ So the smaller model is about as good. Using all ten features was ahead in every
 
 (Run time is the whole `main.py` run with tuning off, not just the imputer.)
 
-**DRAFT (to rewrite):** I keep `median`. KNN is 0.001 ahead, but it wins only 3 of 5 folds and p = 0.66, so that is noise, and the other two are not better at all (the random forest one is also about 12 times slower). That fits what I saw in week 3: only about 2-7% of the numeric values are missing and the model mostly relies on `age` and `priors_count`, so a smarter guess for a few gaps can't change much.
+I compared five ways of filling in missing numbers: median, mean, KNN, iterative and random forest. Median got a ROC-AUC of 0.7240. KNN was +0.0010 better (p = 0.658), iterative was −0.0002, and random forest was −0.0010 while taking about 38 seconds per run. None of these differences is significant, so I kept the **median**. It is the simplest and fastest, and the smarter imputers had nothing to gain: they only look at the other numeric columns, and in COMPAS those columns say little about each other. So guessing a missing value from them is not much better than using the middle value.
 
 **Predicting new data:**
 ```bash
@@ -165,7 +165,9 @@ python predict.py data/compas_new_people.csv predictions.csv
 
 I checked that `python predict.py data/compas_new_people.csv predictions.csv` still writes 20 rows, also with the model saved by the LOF run. I put `anomaly.method` back to `none` and tuning back on, and re-ran `main.py` so the saved model is the final one.
 
-**DRAFT (to rewrite):** My guess was half right. The second question is yes for Isolation Forest: the top 5% reoffend at 58% against 44% for everyone else (LOF shows the same direction but weakly, 52% vs 45%), so unusual people do reoffend more. The first one is no: adding the score made both runs slightly *worse*, not better (-0.004 and -0.005 ROC-AUC, never significant, LOF is closest with p = 0.08), so I keep `none`. I think the reason is that the score is computed from the same ten columns the model already gets, and what makes someone unusual here is mostly very young with many priors, which `age` and `priors_count` already say directly. So the score is a re-summary of information the model has and it brings noise instead of a new dimension. The link is also weak (correlation under 0.08), nothing like the "social profiling" value I imagined.
+My guess was that the anomaly score would improve the model, because it adds a new dimension, a kind of "social profiling" value of how different someone is from most people. I also guessed that the more someone is an outlier, the more likely they are to reoffend. **The second part was right, the first was wrong.** The 5% most unusual people do reoffend more: 58.3% vs 44.4% for everyone else with Isolation Forest, and 51.6% vs 44.7% with LOF. But adding the score did not improve the model. ROC-AUC went down slightly with both methods (Isolation Forest −0.0036, p = 0.294; LOF −0.0046, p = 0.078), and neither change is significant, so I kept `anomaly.method: none`.
+
+The anomaly score is calculated from the same columns the model already uses: priors, juvenile counts and age. The unusual people reoffend more *because* they have many priors or juvenile records, and XGBoost already learns that directly from those columns. So the score is a summary of information the model already has. It adds nothing new, only a little noise. A feature can be related to the target and still be useless to the model, if the model can already see what it is made of.
 
 ## What I tried myself (weeks 5-6)
 
