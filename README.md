@@ -12,7 +12,8 @@ Summary after week 7: the honest accuracy of nearly every model tried sits aroun
 
 ```
 .
-├── main.py                  # entry point: runs the whole pipeline
+├── main.py                  # entry point: trains, evaluates and saves the model
+├── predict.py               # entry point: predicts a new CSV with the saved model (week 10)
 ├── config.yaml              # every setting lives here
 ├── requirements.txt
 ├── src/
@@ -23,8 +24,10 @@ Summary after week 7: the honest accuracy of nearly every model tried sits aroun
 │   ├── tuning.py            # Optuna tuning + nested cross-validation (week 5)
 │   └── results.py           # saves the report of each run + the scoreboard row (week 7)
 ├── results/                 # made automatically: one report per run + runs.csv (not in git)
+├── models/                  # made automatically: model.joblib, the final fitted pipeline (not in git)
 └── data/
     ├── compas_two_year_recidivism.csv
+    ├── compas_new_people.csv   # 20 people without the target, to try predict.py
     └── README.md
 ```
 
@@ -108,6 +111,33 @@ How to read the three tables of a tuned run: table 1 is one tree with fixed sett
 
 So the smaller model is about as good. Using all ten features was ahead in every fold, but only by 0.0003 to 0.005, and with 5 folds the corrected test can't tell that apart from noise (p = 0.12). The selector kept only `age` and `priors_count`: no other feature got a single vote, which is why `min_votes` 1 and 2 give the same two features here and the choice of `min_votes` hardly matters. I read that as one more sign that the limit is the information in the data: almost everything the models can use sits in those two columns. If I had to explain the model to someone, or wanted it faster, I'd keep selection on, since it costs at most about 0.003 ROC-AUC. If I only cared about the highest score, I'd leave it off, because it was never behind, even though I can't prove the gain is real.
 
+### Week 10 -- missing values and a pipeline that can predict
+
+- The numeric imputer is now a setting (`preprocessing.imputation.numeric_strategy`): `median`, `mean`, `knn` (`KNNImputer`), `iterative` (MICE, one completed dataset) or `random_forest` (the missForest idea: `IterativeImputer` with a random forest per column). The numeric columns are scaled *before* they are imputed (KNN needs one scale). None of the imputers looks at the target, and they are all fitted on the training rows of each fold, so they also run on new data. The scoreboard and the report record the imputer.
+- `main.py` saves the final fitted pipeline to `models/model.joblib` (`output.model_path`, overwritten each run, not in git).
+- New `predict.py`: cleans a new CSV with the same rules as the training data (no rows dropped) and writes one row per input row. `data/compas_new_people.csv` has 20 made-up people to try it, with the nasty cases on purpose (a `?`, missing ages, an unseen category `X`, a duplicated person).
+- `joblib` added to `requirements.txt`. I merged the new settings into my own `config.yaml` by hand instead of overwriting it, so my comments, `n_trials: 15`, `feature_selection` off and my logistic regression search space stay.
+
+**Experiment: which imputer?** XGBoost with the default hyperparameters (`tuning.enabled: false`, feature selection off, the same folds), one run per imputer, each compared with `median` using `corrected_paired_test()` (`test_train_ratio` 1/4):
+
+| Imputer | ROC-AUC (mean ± std) | Difference vs median | Folds won | p-value | Run time |
+|---|---|---|---|---|---|
+| median | 0.7240 ± 0.0174 | -- | -- | -- | 3 s |
+| knn | 0.7250 ± 0.0150 | +0.0010 | 3 of 5 | 0.658 | 5 s |
+| iterative | 0.7237 ± 0.0179 | -0.0002 | 2 of 5 | 0.933 | 3 s |
+| random_forest | 0.7230 ± 0.0160 | -0.0010 | 1 of 5 | 0.385 | 38 s |
+
+(Run time is the whole `main.py` run with tuning off, not just the imputer.)
+
+**DRAFT (to rewrite):** I keep `median`. KNN is 0.001 ahead, but it wins only 3 of 5 folds and p = 0.66, so that is noise, and the other two are not better at all (the random forest one is also about 12 times slower). That fits what I saw in week 3: only about 2-7% of the numeric values are missing and the model mostly relies on `age` and `priors_count`, so a smarter guess for a few gaps can't change much.
+
+**Predicting new data:**
+```bash
+python main.py
+python predict.py data/compas_new_people.csv predictions.csv
+```
+`main.py` has to run first so `models/model.joblib` exists. The output has one row per input row with `id`, `probability` (of reoffending within two years) and `prediction` (1 if the probability is at least 0.5). With the 20 test people it writes 20 rows: the `?` in `priors_count`, the missing ages and the unseen category `X` just get imputed or encoded, and the duplicated person (900015 and 900016) is kept twice, with the same probability. `predictions.csv` is not in git.
+
 ## What I tried myself (weeks 5-6)
 
 These are experiments on top of the class material. The first rows are nested CV on the development set with accuracy as the metric (this was before the ROC-AUC switch). The rows from "Week 3" on were run after the switch, so they report ROC-AUC (tuned, 15 trials, unless it says untuned). The locked test set was never used.
@@ -155,7 +185,7 @@ These are experiments on top of the class material. The first rows are nested CV
 
 **Encoder and scaler:** target encoding (one compact column per feature, and sklearn's version cross-fits so it doesn't leak) and robust scaling (median/IQR, so the few extreme counts don't set the scale). Trees don't need scaling at all, but I keep one recipe for every model. The other options (`onehot`, `ordinal`, `count`, `none`, `standard`, `minmax`) are a one-line change in the config.
 
-One thing I did not do: I haven't tried KNN imputation or my own engineered features (for example priors per year of adulthood) from the challenges. That is the first thing I'd try next, because if the limit is the information in the features, that's where a gain could come from.
+One thing I still did not do: my own engineered features (for example priors per year of adulthood) from the challenges. I tried KNN imputation in week 10 (no gain, see above). Engineered features are the first thing I'd try next, because if the limit is the information in the features, that's where a gain could come from.
 
 ## Model evaluation
 
@@ -308,7 +338,7 @@ This loads `config.yaml`, cleans the data (week 3), locks the final test set awa
 - with tuning on, **tuning**: the nested CV score (the honest one) and the chosen hyperparameters
 - **all metrics**: mean ± std of every metric
 - **scoreboard**: this run next to the earlier runs on the same data and metric, best first
-- the final model (refit on all development rows) and where the full report was saved
+- the final model (refit on all development rows), where the full report was saved and where the model was saved for `predict.py`
 
 The per-fold tables, the tuning report, the confusion matrix, the classification report and the false-positive-rate-by-race comparison with COMPAS's own score go to the results file.
 
@@ -316,6 +346,11 @@ All of this is also saved to a timestamped file in `results/` (e.g. `results/run
 `results/` is created automatically the first time you run the
 pipeline, and isn't tracked in git (see `.gitignore`) since it's
 generated output, not source.
+
+To predict new people with the model that was just saved (week 10):
+```bash
+python predict.py data/compas_new_people.csv predictions.csv
+```
 
 You're free to improve on this structure or restructure it entirely -- what matters is that your project stays runnable end-to-end with a single command, and that each piece (data, preprocessing, model, evaluation) stays easy to find and change independently.
 
