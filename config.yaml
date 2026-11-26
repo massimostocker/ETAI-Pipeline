@@ -123,6 +123,13 @@ model:
 #   subsample / colsample_bytree: 0.5 ... 1.0
 #   scale_pos_weight: about 1.2   (XGBoost's class_weight: negatives / positives)
 
+# Learned step after preprocessing: adds an `anomaly_score` column (higher = more unusual than
+# the training rows), from a detector fitted on the training rows only.
+anomaly:
+  method: "none"                                    # none | isolation_forest | lof
+  n_neighbors: 20                                   # lof: larger than the largest group of identical rows
+  random_state: 42                                  # isolation_forest
+
 # Learned step between preprocessing and the model: keeps the features that at least
 # min_votes of three models (random forest, gradient boosting, L1 logistic regression) choose.
 feature_selection:

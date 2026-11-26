@@ -13,13 +13,13 @@ Summary after week 7: the honest accuracy of nearly every model tried sits aroun
 ```
 .
 ├── main.py                  # entry point: trains, evaluates and saves the model
-├── predict.py               # entry point: predicts a new CSV with the saved model (week 10)
+├── predict.py               # entry point: predicts a new CSV with the saved model (week 10; it also scores anomalies if the model has that step, week 11)
 ├── config.yaml              # every setting lives here
 ├── requirements.txt
 ├── src/
 │   ├── data.py              # loading
-│   ├── preprocessing.py     # cleaning, imputation/encoding/scaling recipe, locked test set split (weeks 3-4)
-│   ├── model.py             # all the models, the feature selector + build_pipeline() = preprocessing + selection + model in one estimator (weeks 5-8)
+│   ├── preprocessing.py     # cleaning, imputation/encoding/scaling recipe, anomaly score, locked test set split (weeks 3-4, 10-11)
+│   ├── model.py             # all the models, the feature selector + build_pipeline() = preprocessing + anomaly score + selection + model in one estimator (weeks 5-8, 11)
 │   ├── evaluate.py          # cross-validation, metrics, out-of-fold reports, fairness check, paired test (weeks 4-7)
 │   ├── tuning.py            # Optuna tuning + nested cross-validation (week 5)
 │   └── results.py           # saves the report of each run + the scoreboard row (week 7)
@@ -137,6 +137,35 @@ python main.py
 python predict.py data/compas_new_people.csv predictions.csv
 ```
 `main.py` has to run first so `models/model.joblib` exists. The output has one row per input row with `id`, `probability` (of reoffending within two years) and `prediction` (1 if the probability is at least 0.5). With the 20 test people it writes 20 rows: the `?` in `priors_count`, the missing ages and the unseen category `X` just get imputed or encoded, and the duplicated person (900015 and 900016) is kept twice, with the same probability. `predictions.csv` is not in git.
+
+### Week 11 -- outliers and an anomaly score
+
+- An *invalid* value (age -3) already becomes a gap in week 3. An *anomaly* is different: a person whose combination of values is unusual, even if every value is valid. They are real people, so I don't delete them (a deployed model can't delete a person either). Instead the pipeline can add one more column, `anomaly_score` (higher = more unusual).
+- New `AnomalyScore` class in `src/preprocessing.py`: an Isolation Forest or a Local Outlier Factor (`novelty=True`, so it can also score new people), fitted on the training rows of each fold. `build_pipeline()` puts it right after `prep` when `anomaly.method` in the config is `isolation_forest` or `lof` (`none` is the default). The scoreboard and the report record the method. `predict.py` didn't change: the saved pipeline already contains the fitted detector.
+- I merged the new `anomaly` section into my own `config.yaml` (method `none`) and added `models/` and `predictions.csv` to `.gitignore`.
+
+**My guess, written before running anything:**
+
+> I think the anomaly score will improve the model, because it gives the model one more dimension that is correlated with behaviour. It's like a social-profiling value: how much someone differs from most people, which mostly means they have problems with the law. With the same idea I'd say yes to the second question too: the more someone is an outlier, the more likely they are to reoffend.
+
+**Check 1: are the most unusual people more likely to reoffend?** I fitted the preprocessor on the 5771 development rows (as in `12_outliers.ipynb`), scored them with both detectors (LOF with `n_neighbors` 20) and compared the top 5% most unusual people with everybody else. The reoffending rate of all development rows is 45.1%.
+
+| Detector | Top 5% (people) | Reoffend rate, top 5% | Reoffend rate, the rest | Correlation of score and outcome |
+|---|---|---|---|---|
+| Isolation Forest | 290 | 58.3% | 44.4% | +0.077 |
+| LOF (k = 20) | 289 | 51.6% | 44.7% | +0.019 |
+
+**Check 2: does the score improve the model?** XGBoost with the default hyperparameters (tuning off, feature selection off, imputer median, same folds), each run compared with `none` using `corrected_paired_test()` (`test_train_ratio` 1/4):
+
+| `anomaly.method` | ROC-AUC (mean ± std) | Difference vs none | Folds won | p-value |
+|---|---|---|---|---|
+| none | 0.7240 ± 0.0174 | -- | -- | -- |
+| isolation_forest | 0.7204 ± 0.0153 | -0.0036 | 1 of 5 | 0.294 |
+| lof | 0.7193 ± 0.0168 | -0.0046 | 0 of 5 | 0.078 |
+
+I checked that `python predict.py data/compas_new_people.csv predictions.csv` still writes 20 rows, also with the model saved by the LOF run. I put `anomaly.method` back to `none` and tuning back on, and re-ran `main.py` so the saved model is the final one.
+
+**DRAFT (to rewrite):** My guess was half right. The second question is yes for Isolation Forest: the top 5% reoffend at 58% against 44% for everyone else (LOF shows the same direction but weakly, 52% vs 45%), so unusual people do reoffend more. The first one is no: adding the score made both runs slightly *worse*, not better (-0.004 and -0.005 ROC-AUC, never significant, LOF is closest with p = 0.08), so I keep `none`. I think the reason is that the score is computed from the same ten columns the model already gets, and what makes someone unusual here is mostly very young with many priors, which `age` and `priors_count` already say directly. So the score is a re-summary of information the model has and it brings noise instead of a new dimension. The link is also weak (correlation under 0.08), nothing like the "social profiling" value I imagined.
 
 ## What I tried myself (weeks 5-6)
 
@@ -339,6 +368,8 @@ This loads `config.yaml`, cleans the data (week 3), locks the final test set awa
 - **all metrics**: mean ± std of every metric
 - **scoreboard**: this run next to the earlier runs on the same data and metric, best first
 - the final model (refit on all development rows), where the full report was saved and where the model was saved for `predict.py`
+
+The imputer (week 10) and the anomaly score (week 11) are `config.yaml` settings: `preprocessing.imputation.numeric_strategy` and `anomaly.method`. To compare two settings, switch `tuning.enabled` off so each run takes seconds, run `python main.py` once per setting, and compare the fold scores of the two runs in `results/runs.csv` with `corrected_paired_test()`.
 
 The per-fold tables, the tuning report, the confusion matrix, the classification report and the false-positive-rate-by-race comparison with COMPAS's own score go to the results file.
 
